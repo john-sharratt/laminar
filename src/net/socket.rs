@@ -60,7 +60,9 @@ struct SocketWithConditioner {
 
 impl SocketWithConditioner {
     pub fn new(socket: socket2::Socket, is_blocking_mode: bool) -> Result<Self> {
-        let socket_tx = create_socket(socket.local_addr()?)?;
+        // One socket sends and receives. A firewall lets an answer in to the socket that asked:
+        // to a second one bound to the same port it is a stranger's datagram, and is dropped.
+        let socket_tx = socket.try_clone()?;
         let socket_rx = socket;
         Ok(SocketWithConditioner {
             rx: SocketWithConditionerRx {
@@ -486,5 +488,31 @@ impl<T: MomentInTime> SocketRx<T> {
     /// Returns the local socket address
     pub fn local_addr(&self) -> Result<SockAddr> {
         Ok(self.handler.socket_rx().local_addr()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::UdpSocket;
+
+    use super::*;
+
+    #[test]
+    fn what_is_sent_and_what_is_heard_go_through_one_socket() {
+        let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let socket = create_socket(any.into()).unwrap();
+        let at = socket.local_addr().unwrap().as_socket().unwrap();
+        let both = SocketWithConditioner::new(socket, true).unwrap();
+
+        let other = UdpSocket::bind(any).unwrap();
+        other.send_to(b"answer", at).unwrap();
+
+        // Whichever end is asked has the datagram: both are the one socket.
+        let sender = &both.tx.socket_tx;
+        sender
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut heard = [MaybeUninit::uninit(); 16];
+        assert_eq!(sender.recv(&mut heard).unwrap(), 6);
     }
 }
