@@ -18,6 +18,12 @@ impl Fragmentation {
         }
     }
 
+    /// Forgets every packet begun and how far the other end had counted. An end that begins again
+    /// counts its packets from zero, and those would be taken for ones too old to put together.
+    pub fn reset(&mut self) {
+        self.fragments.reset();
+    }
+
     /// Checks how many times a number fits into another number and will round up.
     ///
     /// For example we have two numbers:

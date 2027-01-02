@@ -79,6 +79,7 @@ impl<T: MomentInTime> VirtualConnection<T> {
         self.acknowledge_handler.reset();
         self.ordering_system.reset();
         self.sequencing_system.reset();
+        self.fragmentation.reset();
     }
 
     /// Records that this connection has sent a packet. Returns whether the connection has
@@ -1183,6 +1184,49 @@ mod tests {
             packets.fold(0, |acc, p| acc + p.contents().len()),
             4000 + (fragment_packet_size * 4 + constants::ACKED_PACKET_HEADER) as usize
         );
+    }
+
+    /// The bytes `from` puts on the wire for `payload`, reliably.
+    fn sent_reliably(from: &mut VirtualConnection<Instant>, payload: &[u8]) -> Vec<Box<[u8]>> {
+        let info = PacketInfo::user_packet(
+            payload,
+            DeliveryGuarantee::Reliable,
+            OrderingGuarantee::None,
+            None,
+            None,
+        );
+        from.process_outgoing(info, None, Instant::now(), Instant::now())
+            .unwrap()
+            .into_iter()
+            .map(|packet| packet.contents())
+            .collect()
+    }
+
+    /// The payloads `to` makes of what came over the wire.
+    fn taken(to: &mut VirtualConnection<Instant>, wire: &[Box<[u8]>]) -> Vec<Vec<u8>> {
+        wire.iter()
+            .filter_map(|bytes| to.process_incoming(bytes, Instant::now()).ok())
+            .flatten()
+            .map(|(packet, _, _)| packet.payload().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn a_large_packet_of_an_end_that_began_again_is_put_together_after_a_reset() {
+        let large = vec![1; 4000];
+        let mut before = create_virtual_connection();
+        let mut receiver = create_virtual_connection();
+        for _ in 0..1000 {
+            sent_reliably(&mut before, b"small");
+        }
+        let wire = sent_reliably(&mut before, &large);
+        assert_eq!(taken(&mut receiver, &wire), [large.clone()]);
+
+        let mut again = create_virtual_connection();
+        receiver.reset(again.connection_id);
+
+        let wire = sent_reliably(&mut again, &large);
+        assert_eq!(taken(&mut receiver, &wire), [large]);
     }
 
     #[test]
